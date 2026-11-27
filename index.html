@@ -127,6 +127,7 @@ nav.sub .n.hot{background:var(--warn);color:var(--surface)}
 .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}
 @media (max-width:420px){.two{grid-template-columns:1fr}}
 dialog{border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);padding:0;width:min(460px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow-y:auto}
+dialog.wide{width:min(1000px,calc(100vw - 32px))}
 dialog::backdrop{background:rgba(10,16,20,.45)}
 dialog form{display:flex;flex-direction:column;gap:14px;padding:20px}
 dialog h3{margin:0;font-size:17px}
@@ -322,6 +323,13 @@ dialog h3{margin:0;font-size:17px}
           <button class="btn" type="submit">Create assets</button>
         </div>
       </form>
+
+      <div class="card">
+        <h2>Create assets from a CSV file</h2>
+        <p class="hint">Upload a list of new assets, such as a Snipe-IT export. Every row becomes a new asset with its own tag. Before anything is created, you'll confirm where they are, the shipment reference, the shelf and the categories, and see every row.</p>
+        <div class="row"><input type="file" id="bulkFile" accept=".csv,text/csv" style="flex:1 1 220px;width:auto"><button class="btn" type="button" id="bulkBtn">Check file</button></div>
+        <p class="hint" id="bulkMsg"></p>
+      </div>
 
       <div class="card admin-only">
         <h2>Categories <small>pick one to fix its spelling or merge it into another; every asset in it is updated</small></h2>
@@ -1938,6 +1946,108 @@ dialog h3{margin:0;font-size:17px}
       }catch(x){ failed(x); }
     });
   };
+
+  // ---------- create assets from an uploaded CSV (e.g. a Snipe-IT export) ----------
+  // Every row becomes a new asset with a new tag. Shared choices are confirmed in a dialog first.
+  const BULK_COLS = {
+    name:["asset name","product name","product","name","item"], altName:["asset tag"],
+    serial:["serial","serial number","serial no","s/n"], model:["model","model / sku","sku","model no","model number"],
+    category:["category"], status:["status"], holder:["checked out to"], loc:["location","location code"],
+    acc:["accessories"], notes:["specifications","notes / specs","notes","specs"],
+    costTier:["cost tier"], rfid:["rfid"], rev:["hardware revision","revision","hw revision"]
+  };
+  const singular = s => s.toLowerCase().replace(/(ies)$/,"y").replace(/s$/,"");
+  async function readBulk(file){
+    const rows = parseCSV((await file.text()).replace(/^﻿/,"")).filter(r=>r.some(c=>String(c).trim()));
+    if (rows.length < 2) throw new Error("That file has no rows.");
+    const head = rows[0].map(h=>h.trim().toLowerCase());
+    const idx = Object.fromEntries(Object.entries(BULK_COLS).map(([k,names])=>[k, head.findIndex(h=>names.includes(h))]));
+    if (idx.name < 0 && idx.altName < 0) throw new Error("The file needs an “Asset Name” or “Product name” column.");
+    const have = new Map(assets().filter(a=>a.serial).map(a=>[a.serial.trim().toLowerCase(), a.tag])), seen = new Set();
+    const ok = [], skipped = []; let nameFromTag = 0;
+    rows.slice(1).forEach((r, i) => {
+      const v = Object.fromEntries(Object.entries(idx).map(([k,j])=>[k, j>=0 ? String(r[j]??"").trim() : ""]));
+      v.line = i+2;
+      if (!v.name && v.altName){ v.name = v.altName; nameFromTag++; }
+      const sk = v.serial.toLowerCase();
+      if (!v.name) skipped.push({v, why:"No product name"});
+      else if (sk && have.has(sk)) skipped.push({v, why:`Serial already on the desk (${have.get(sk)})`});
+      else if (sk && seen.has(sk)) skipped.push({v, why:"Serial appears twice in the file"});
+      else { if (sk) seen.add(sk); ok.push(v); }
+    });
+    return {ok, skipped, nameFromTag, total:rows.length-1};
+  }
+  // Notes come only from the file's Specifications / Notes column. Cost tier, RFID and hardware revision are not kept.
+  const bulkNotes = v => v.notes;
+  $("#bulkBtn").onclick = async () => {
+    const file = $("#bulkFile").files[0];
+    if (!file){ toast("Choose the CSV file first."); return; }
+    let R; try{ R = await readBulk(file); }catch(x){ toast(x.message || "That file couldn't be read."); return; }
+    if (!R.ok.length){ toast(`Nothing to create. ${R.skipped.length} row${R.skipped.length===1?"":"s"} skipped: ${R.skipped[0]?.why||""}.`); return; }
+    if (!S.locations.size){ toast("Create a location first."); return; }
+    // Category in the file → the desk's spelling (Keyboards → Keyboard), or keep it as a new category.
+    const deskCats = categories(), fileCats = [...new Set(R.ok.map(v=>v.category).filter(Boolean))];
+    const catGuess = c => deskCats.find(d=>d.toLowerCase()===c.toLowerCase()) || deskCats.find(d=>singular(d)===singular(c)) || "__new__";
+    const transitHint = R.ok.some(v=>/pending shipment|in transit|shipping/i.test(v.status));
+    const fileLocs = [...new Set(R.ok.map(v=>v.loc).filter(Boolean))];
+    const held = R.ok.filter(v=>v.holder).length;
+    const locOpts = locs().map(l=>`<option value="${esc(l.id)}">${esc(l.code)}${l.zone?` · ${esc(l.zone)}`:""}</option>`).join("")
+      + (isAdmin && fileLocs.length ? `<option value="__file__">Use the file's Location column (${esc(fileLocs.slice(0,3).join(", "))}${fileLocs.length>3?"…":""})</option>` : "");
+    dlg.classList.add("wide");
+    openDlg(`<h3>Create assets from ${esc(file.name)}</h3>
+      <div class="cred" style="user-select:text"><span>Rows in file</span>${R.total}<span>Will be created</span>${R.ok.length}${R.skipped.length?`<span>Skipped</span>${R.skipped.length}`:""}</div>
+      ${R.nameFromTag?`<p class="hint" style="margin:0">The Asset Name column is blank, so product names are taken from the Asset Tag column. Each asset gets a new desk tag.</p>`:""}
+      ${held?`<p class="hint" style="margin:0">${held} row${held>1?"s say they are":" says it is"} checked out to someone. They'll be created in stock or in transit. Check them out on the desk afterwards if needed.</p>`:""}
+      <p class="subhead" style="margin:0">Confirm before creating</p>
+      <div class="grid">
+        <label class="f">Where are they now?<select id="b-where"><option value="kl">In KL – on the shelf now</option><option value="sg" ${transitHint?"selected":""}>In SG – shipping to KL (in transit)</option></select></label>
+        <label class="f" data-btr>Shipment / DO reference *<input id="b-ship" placeholder="e.g. DO-24518"></label>
+        <label class="f" data-btr>Expected arrival in KL<input type="date" id="b-eta"></label>
+        <label class="f"><span id="b-loc-label">Shelf</span><select id="b-loc">${locOpts}</select></label>
+        <label class="f">Tag prefix<input id="b-prefix" value="${esc($("#a-prefix").value||"RZ")}" maxlength="10"></label>
+        <label class="f">Audit every<select id="b-audit"><option value="1">1 month</option><option value="3" selected>3 months</option><option value="6">6 months</option><option value="12">12 months</option></select></label>
+      </div>
+      ${fileCats.length?`<p class="subhead" style="margin:0">Categories</p><div class="grid">${fileCats.map((c,i)=>{ const g=catGuess(c), n=R.ok.filter(v=>v.category===c).length;
+        return `<label class="f">“${esc(c)}” in the file (${n})<select data-bcat="${i}">${deskCats.map(d=>`<option ${d===g?"selected":""}>${esc(d)}</option>`).join("")}<option value="__new__" ${g==="__new__"?"selected":""}>Add as new category “${esc(c)}”</option></select></label>`; }).join("")}</div>`:""}
+      <p class="subhead" style="margin:0">Assets to create</p>
+      <div style="max-height:300px;overflow:auto" id="b-preview"></div>
+      ${R.skipped.length?`<p class="subhead" style="margin:0">Skipped</p><ul class="hint" style="margin:0;padding-left:18px">${R.skipped.map(s=>`<li>Row ${s.v.line}: ${esc(s.v.name||"(no name)")} ${s.v.serial?`· ${esc(s.v.serial)}`:""} – ${esc(s.why)}</li>`).join("")}</ul>`:""}
+      <p class="err" id="b-err" hidden></p>
+      ${dlgBtns(`Create ${R.ok.length} asset${R.ok.length>1?"s":""}`)}`, async () => {
+      const err = $("#b-err"), inTransit = $("#b-where").value==="sg", shipRef = $("#b-ship").value.trim(), eta = $("#b-eta").value, locSel = $("#b-loc").value;
+      if (inTransit && !shipRef){ err.textContent="Enter the shipment / DO reference."; err.hidden=false; $("#b-ship").focus(); return false; }
+      const catMap = new Map(fileCats.map((c,i)=>{ const s=dform.querySelector(`[data-bcat="${i}"]`).value; return [c, s==="__new__" ? c : s]; }));
+      const tags = nextTags($("#b-prefix").value, R.ok.length), now = new Date().toISOString();
+      const byCode = new Map(locs().map(l=>[l.code.toUpperCase(), l.id])), newLocs = [];
+      const locFor = v => { if (locSel!=="__file__") return locSel; const code=(v.loc||"").toUpperCase(); if (!code) return locs()[0].id;
+        if (!byCode.has(code)){ const id=newLocId(code, new Set(newLocs.map(x=>x.id))); newLocs.push({id, code, type:"Shelf", zone:"", description:"", createdAt:now}); byCode.set(code,id); } return byCode.get(code); };
+      const docs = R.ok.map((v,i)=>({id:slug(tags[i]), tag:tags[i], name:v.name, category:v.category ? catMap.get(v.category) : "", model:modelPick(v.model), serial:v.serial,
+        accessories:v.acc, notes:bulkNotes(v), auditMonths:+$("#b-audit").value||3, locationId:locFor(v), status: inTransit ? "in_transit" : "available",
+        holderId:null, holdSince:null, dueBack:null, purpose:"", createdAt:now, createdBy:me,
+        ...(inTransit ? {transitFrom:"SG", shipRef, eta:eta||null, dispatchedAt:now, dispatchedBy:me} : {})}));
+      try{
+        if (newLocs.length) await setMany("locations", newLocs);
+        await setMany("assets", docs);
+        const sers = docs.map(d=>d.serial).filter(Boolean);
+        await log({action:"Created", tag:`${tags[0]}…${tags.at(-1)}`, name:file.name, note:`${docs.length} assets from ${file.name}${inTransit?` · in transit from SG · shipment ${shipRef}${eta?` · ETA ${eta}`:""}`:""}${newLocs.length?` · new locations ${newLocs.map(l=>l.code).join(", ")}`:""}${sers.length?` · serials ${sers.join(", ")}`:""}`});
+        toast(`Created ${docs.length} assets: ${tags[0]} to ${tags.at(-1)}${inTransit?" (in transit)":""}`);
+        $("#bulkFile").value = ""; $("#bulkMsg").textContent = `Done: ${docs.length} assets created (${tags[0]} to ${tags.at(-1)})${R.skipped.length?`, ${R.skipped.length} skipped`:""}.`;
+      }catch(x){ failed(x); return false; }
+    });
+    const syncB = () => {
+      const sg = $("#b-where").value==="sg";
+      dform.querySelectorAll("[data-btr]").forEach(el=>el.hidden=!sg);
+      $("#b-loc-label").textContent = sg ? "Shelf when it arrives in KL" : "Store at location";
+      const tags = nextTags($("#b-prefix").value, R.ok.length), fileMode = $("#b-loc").value==="__file__";
+      const cm = new Map(fileCats.map((c,i)=>{ const s=dform.querySelector(`[data-bcat="${i}"]`).value; return [c, s==="__new__" ? `${c} (new)` : s]; }));
+      $("#b-preview").innerHTML = table(["Tag","Product name","Serial","Model","Category","Accessories","Notes"], R.ok.map((v,i)=>`<tr>
+        <td class="tag">${esc(tags[i])}</td><td>${esc(v.name)}</td><td class="tag" style="font-weight:500">${esc(v.serial||"–")}</td><td>${esc(v.model||"–")}</td>
+        <td>${esc(v.category ? cm.get(v.category) : "–")}</td><td class="sub2" style="max-width:26ch">${esc(v.acc||"–")}</td><td class="sub2" style="max-width:30ch">${esc(bulkNotes(v)||"–")}${fileMode&&v.loc?`<br>Shelf ${esc(v.loc)}`:""}</td></tr>`), "");
+    };
+    ["#b-where","#b-prefix","#b-loc"].forEach(s=>$(s).addEventListener("input", syncB)); dform.querySelectorAll("[data-bcat]").forEach(el=>el.addEventListener("input", syncB)); syncB();
+    $("#b-ship").focus();
+  };
+  dlg.addEventListener("close", () => dlg.classList.remove("wide"));
 
   // ---------- accounts tab (store manager) ----------
   $("#u-gen").onclick = () => { $("#u-pw").value = genPw(); $("#u-pw").type = "text"; };
