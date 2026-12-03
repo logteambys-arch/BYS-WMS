@@ -89,6 +89,9 @@ td.num,th.num{text-align:right}
 .subhead{font-size:13px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:6px 0 0}
 .pm-mode .admin-only{display:none!important}
 .au-check{width:auto;margin:0}
+.selbar{background:var(--sunk);border:1px solid var(--line);border-radius:var(--r);padding:8px 12px}
+.selbar input[type=checkbox], .u-pick{width:18px;height:18px;margin:0;accent-color:var(--accent)}
+tr.picked td{background:var(--accent-soft)}
 .s-requested{background:var(--warn-soft);color:var(--warn)}
 .s-approved{background:var(--pend-soft);color:var(--pend)}
 .s-return_pending{background:var(--warn-soft);color:var(--warn)}
@@ -509,6 +512,13 @@ dialog h3{margin:0;font-size:17px}
         <input type="search" id="u-search" placeholder="Search product, tag, model or category">
         <select id="u-fcat" aria-label="Category"></select>
         <label class="row" style="gap:6px;font-size:13px"><input type="checkbox" id="u-avail" style="width:auto" checked> Available only</label>
+      </div>
+      <div class="row selbar" id="u-selbar" hidden>
+        <label class="row" style="gap:6px;font-size:13px"><input type="checkbox" id="u-selall" class="au-check"> Select all available shown</label>
+        <span class="sub2" id="u-selcount"></span>
+        <span style="flex:1"></span>
+        <button class="btn quiet sm" type="button" id="u-selclear" hidden>Clear selection</button>
+        <button class="btn sm" type="button" id="u-selreq" disabled>Request selected</button>
       </div>
       <div id="userTable"></div>
     </div>
@@ -1054,6 +1064,41 @@ dialog h3{margin:0;font-size:17px}
     const a = r.doc;
     if (!a || !expect(a)) { toast("This asset was just taken or changed. The list has been refreshed."); return null; }
     return a;
+  }
+  const uSel = new Set();
+  // Request several items at once: one return date and purpose for all, then one request per item.
+  function requestMany(ids){
+    const items = ids.map(id=>S.assets.get(id)).filter(a=>a && a.status==="available");
+    if (!items.length){ toast("Those items are no longer available."); uSel.clear(); renderUser(); return; }
+    if (items.length===1) return requestAsset(items[0].id);
+    openDlg(`<h3>Request ${items.length} items</h3>
+      <ul class="hint" style="margin:0;padding-left:18px;max-height:200px;overflow:auto">${items.map(a=>`<li><span class="tag">${esc(a.tag)}</span> ${esc(a.name)} · <span class="bin">${esc(locCode(a.locationId))}</span></li>`).join("")}</ul>
+      ${isMgr?`<label class="f">What are they for?<select id="d-kind"><option value="loan">Borrow them in KL</option><option value="sg">Return shipment to SG (e.g. in-depth testing)</option></select></label>`:""}
+      <label class="f" id="d-due-wrap">Return by (up to ${MAX_LOAN_DAYS} days)<input type="date" id="d-due" required min="${today()}" max="${latestDue()}" value="${addDays(7)}"></label>
+      <label class="f">Purpose<textarea id="d-purpose" placeholder="e.g. Firmware test for SWQA, units to desk 4F"></textarea></label>
+      <p class="hint" id="d-req-hint">Each item is sent as its own request, so the manager can approve or reject them one by one. The same return date and purpose apply to all.</p>
+      ${dlgBtns(`Send ${items.length} requests`)}`, async () => {
+      const due=$("#d-due").value, purpose=$("#d-purpose").value.trim(), sg = $("#d-kind") && $("#d-kind").value==="sg";
+      if (sg && !purpose){ toast("Say why they're going back to SG."); return false; }
+      if (!sg){ const bad = dueProblem(due); if (bad){ toast(bad); return false; } }
+      const done = [], gone = [];
+      for (const a of items){
+        try{
+          const r = await B.getLocked("assets", a.id, me||"anon");
+          if (r.busy || !r.doc || r.doc.status!=="available"){ gone.push(a.tag); continue; }
+          if (sg){
+            await patch("assets", a.id, {status:"sg_requested", holderId:me, requestedAt:new Date().toISOString(), purpose});
+            await log({action:"Requested for SG return", tag:a.tag, name:a.name, note:purpose, assetId:a.id, requesterId:me});
+          } else {
+            await patch("assets", a.id, {status:"requested", holderId:me, requestedAt:new Date().toISOString(), holdSince:null, dueBack:due, purpose, approvedBy:null, approvedAt:null, managerNote:""});
+            await log({action:"Requested", tag:a.tag, name:a.name, note:`Due ${due}${purpose?" · "+purpose:""}`, assetId:a.id, requesterId:me});
+          }
+          done.push(a.tag);
+        }catch(x){ gone.push(a.tag); }
+      }
+      uSel.clear(); renderUser();
+      toast(`${done.length} request${done.length===1?"":"s"} sent${sg?" for return to SG":" to the manager"}${gone.length?`. Not sent (just taken or changed): ${gone.join(", ")}`:""}`);
+    });
   }
   function requestAsset(id){
     const a=S.assets.get(id); if(!a) return;
@@ -1696,7 +1741,15 @@ dialog h3{margin:0;font-size:17px}
       <td>${a.status==="return_pending"?'<span class="pill s-return_pending">Waiting for inspection</span>':`<button class="btn sm" data-act="ret" data-id="${esc(a.id)}">${a.returnDeclined?"Return again":"Return"}</button>`}</td></tr>`), "You're not holding any assets. Search below to request one.");
     const q=$("#u-search").value.trim(), fc=$("#u-fcat").value, only=$("#u-avail").checked;
     const list = assets().filter(a=>a.status!=="retired" && match(a,q) && (!fc||a.category===fc) && (!only||a.status==="available")).sort((x,y)=>x.name.localeCompare(y.name)||x.tag.localeCompare(y.tag,undefined,{numeric:true}));
-    $("#userTable").innerHTML = table(["Tag","Product","Category","Location","Status",""], list.map(a=>`<tr><td class="tag">${esc(a.tag)}</td><td>${esc(a.name)}${a.model?`<div class="sub2">${esc(a.model)}</div>`:""}${a.accessories?`<div class="sub2"><b>Comes with:</b> ${esc(a.accessories)}</div>`:""}${notesLine(a)}</td><td>${esc(a.category||"–")}</td><td><span class="bin">${esc(locCode(a.locationId))}</span></td><td>${pill(a)}${OUT.includes(a.status)&&a.status!=="cancelled"?`<div class="sub2">Back ${fmtDate(a.dueBack)}</div>`:""}</td>
+    // Tick boxes for several requests at once. Only available items can be picked.
+    [...uSel].forEach(id=>{ const x=S.assets.get(id); if (!x || x.status!=="available") uSel.delete(id); });
+    const pickable = list.filter(a=>a.status==="available");
+    $("#u-selbar").hidden = !pickable.length && !uSel.size;
+    $("#u-selcount").textContent = uSel.size ? `${uSel.size} selected` : "Tick items to request several at once";
+    $("#u-selreq").disabled = !uSel.size; $("#u-selreq").textContent = uSel.size ? `Request selected (${uSel.size})` : "Request selected";
+    $("#u-selclear").hidden = !uSel.size;
+    $("#u-selall").checked = pickable.length>0 && pickable.every(a=>uSel.has(a.id));
+    $("#userTable").innerHTML = table(["","Tag","Product","Category","Location","Status",""], list.map(a=>`<tr${uSel.has(a.id)?' class="picked"':""}><td style="width:34px">${a.status==="available"?`<input type="checkbox" class="u-pick" data-pick="${esc(a.id)}" ${uSel.has(a.id)?"checked":""} aria-label="Select ${esc(a.tag)}">`:""}</td><td class="tag">${esc(a.tag)}</td><td>${esc(a.name)}${a.model?`<div class="sub2">${esc(a.model)}</div>`:""}${a.accessories?`<div class="sub2"><b>Comes with:</b> ${esc(a.accessories)}</div>`:""}${notesLine(a)}</td><td>${esc(a.category||"–")}</td><td><span class="bin">${esc(locCode(a.locationId))}</span></td><td>${pill(a)}${OUT.includes(a.status)&&a.status!=="cancelled"?`<div class="sub2">Back ${fmtDate(a.dueBack)}</div>`:""}</td>
       <td>${a.status==="available"?`<button class="btn sm" data-act="req" data-id="${esc(a.id)}">Request</button>`:""}</td></tr>`),
       S.assets.size ? (only?"Nothing available matches. Untick “Available only” to see items that are out.":"No assets match this search.") : "The warehouse has no assets listed yet.");
   }
@@ -1790,6 +1843,13 @@ dialog h3{margin:0;font-size:17px}
   ["#a-search","#a-fstatus","#a-floc"].forEach(s=>$(s).addEventListener("input",renderAssets));
   ["#h-search","#h-person","#h-show"].forEach(s=>$(s).addEventListener("input",renderHolds));
   ["#u-search","#u-fcat","#u-avail"].forEach(s=>$(s).addEventListener("input",renderUser));
+  $("#userTable").addEventListener("change", e => { const id = e.target.dataset && e.target.dataset.pick; if (!id) return; e.target.checked ? uSel.add(id) : uSel.delete(id); renderUser(); });
+  $("#u-selall").addEventListener("change", e => {
+    const shown = [...document.querySelectorAll("#userTable [data-pick]")].map(x=>x.dataset.pick);
+    shown.forEach(id => e.target.checked ? uSel.add(id) : uSel.delete(id)); renderUser();
+  });
+  $("#u-selclear").onclick = () => { uSel.clear(); renderUser(); };
+  $("#u-selreq").onclick = () => requestMany([...uSel]);
 
   // ---------- report export ----------
   function csv(){
