@@ -33,7 +33,7 @@
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{background:var(--bg);color:var(--ink);font-family:var(--font-ui);font-size:14px;line-height:1.5}
-.wrap{max-width:1180px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:20px 48px;display:flex;flex-direction:column;gap:18px}
+.wrap{max-width:1800px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:20px 48px;display:flex;flex-direction:column;gap:18px}
 header.top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
 .brand{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
 .brand h1{margin:0;font-size:22px;font-weight:700;letter-spacing:-.01em;text-wrap:balance}
@@ -198,6 +198,9 @@ dialog h3{margin:0;font-size:17px}
   dialog form{padding:16px}
   .gate{padding-block:2vh 0}
 }
+@media (min-width:1200px){.wrap{padding-left:32px;padding-right:32px}}
+/* Long notes under a product name: 2 lines on desktop, full text on hover. */
+@media (min-width:701px){.notes2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal!important;min-width:24ch}}
 @media (prefers-reduced-motion:no-preference){.btn,.seg button{transition:background .12s,color .12s}}
 </style>
 </head>
@@ -1343,7 +1346,7 @@ dialog h3{margin:0;font-size:17px}
 
   // ---------- renderers ----------
   const accBox = (a, label) => `<p class="hint"><b>${esc(label||"Accessories")}:</b> ${a.accessories ? esc(a.accessories) : "none recorded"}</p>`;
-  const notesLine = a => a.notes ? `<div class="sub2" style="max-width:52ch;white-space:pre-line">${esc(a.notes)}</div>` : "";
+  const notesLine = a => a.notes ? `<div class="sub2 notes2" style="max-width:52ch;white-space:pre-line" title="${esc(a.notes)}">${esc(a.notes)}</div>` : "";
   function table(head, rows, emptyHtml){
     if (!rows.length) return `<div class="empty">${emptyHtml}</div>`;
     return `<div class="tablewrap"><table><thead><tr>${head.map(h=>`<th${h.startsWith("#")?' class="num"':""}>${esc(h.replace(/^#/,""))}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
